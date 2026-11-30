@@ -10,9 +10,16 @@ from pandas import DataFrame, Index, MultiIndex, RangeIndex
 from skore._project import plugin
 from skore._project.dependencies import assert_optional_dependencies_installed
 from skore._project.experiments import Experiment, Experiments, _normalize_row
+from skore._project.journal import ModellingDecisions, ProjectText
 from skore._project.summary import Summary
 from skore._project.sync import synchronize
-from skore._project.types import ExperimentRow, OnSameStatus, ProjectMode
+from skore._project.types import (
+    ExperimentRow,
+    ModellingDecisionsRecord,
+    OnSameStatus,
+    ProjectMode,
+    ProjectTextRecord,
+)
 
 if TYPE_CHECKING:
     from skore import CrossValidationReport, EstimatorReport
@@ -34,6 +41,8 @@ class Project:
     project, obtain the metadata/metrics of the inserted reports, get a specific report
     by its id, and synchronize reports between projects.
     :attr:`~skore.Project.experiments` lists the experiments stored in the project.
+    :attr:`~skore.Project.objective`, :attr:`~skore.Project.context`, and
+    :attr:`~skore.Project.modelling_decisions` are the versioned journal records.
     :func:`~skore.Project.delete` removes the project.
 
     Three mutually exclusive modes are available and can be configured using the
@@ -284,6 +293,56 @@ class Project:
         """
         return Experiments(self)
 
+    @property
+    def objective(self) -> ProjectText:
+        """The project's objective.
+
+        The handle carries the text and version it was read from. ``update``
+        returns a new handle. A write based on a stale version raises
+        :class:`~skore.JournalConflictError`. ``version`` is 0 when nothing
+        has been written.
+
+        Returns
+        -------
+        objective : ProjectText
+            The stored objective.
+        """
+        return ProjectText(self, "objective", self.__project.journal()["objective"])
+
+    @property
+    def context(self) -> ProjectText:
+        """The project's free-text context.
+
+        The handle carries the text and version it was read from. ``update``
+        returns a new handle. A write based on a stale version raises
+        :class:`~skore.JournalConflictError`. ``version`` is 0 when nothing
+        has been written.
+
+        Returns
+        -------
+        context : ProjectText
+            The stored context.
+        """
+        return ProjectText(self, "context", self.__project.journal()["context"])
+
+    @property
+    def modelling_decisions(self) -> ModellingDecisions:
+        """The project's modelling decisions.
+
+        ``values`` maps each decision name to a string or ``None``. ``None``
+        means the field does not apply and is kept in the stored map. The
+        handle carries the version it was read from. ``update`` returns a new
+        handle. A write based on a stale version raises
+        :class:`~skore.JournalConflictError`.
+
+        Returns
+        -------
+        decisions : ModellingDecisions
+            The stored modelling decisions. ``version`` is 0 when nothing has
+            been written.
+        """
+        return ModellingDecisions(self, self.__project.journal()["modelling_decisions"])
+
     def _experiment_rows(self) -> list[ExperimentRow]:
         """Return every stored experiment row in normalized form."""
         return [_normalize_row(row) for row in self.__project.experiments()]
@@ -308,7 +367,35 @@ class Project:
         )
         return Experiment(self, _normalize_row(stored))
 
-    def put(self, key: str, report: EstimatorReport | CrossValidationReport):
+    def _write_objective(self, text: str, version: int) -> ProjectTextRecord:
+        """Store the objective at ``version`` and return the stored record."""
+        return self.__project.write_objective(text, version)
+
+    def _write_context(self, text: str, version: int) -> ProjectTextRecord:
+        """Store the context at ``version`` and return the stored record."""
+        return self.__project.write_context(text, version)
+
+    def _write_modelling_decisions(
+        self, record: ModellingDecisionsRecord, version: int
+    ) -> ModellingDecisionsRecord:
+        """Store modelling decisions at ``version`` and return the stored record."""
+        return self.__project.write_modelling_decisions(record, version)
+
+    def _report_context(self, report_id: str) -> str | None:
+        """Return the context stored beside ``report_id``."""
+        return self.__project.report_context(report_id)
+
+    def _write_report_context(self, report_id: str, text: str) -> None:
+        """Replace the context stored beside ``report_id``."""
+        self.__project.write_report_context(report_id, text)
+
+    def put(
+        self,
+        key: str,
+        report: EstimatorReport | CrossValidationReport,
+        *,
+        context: str | None = None,
+    ):
         """
         Put a key-report pair to the project.
 
@@ -322,6 +409,11 @@ class Project:
             Name of the run for mode:mlflow
         report : EstimatorReport | CrossValidationReport
             The report to associate with ``key`` in the project.
+        context : str or None, default=None
+            Text stored beside the report on the local backend, as
+            ``context.md`` in the report directory. ``None`` stores nothing.
+            The hub and MLflow backends raise ``NotImplementedError`` when
+            this is not ``None``.
 
         Returns
         -------
@@ -347,6 +439,11 @@ class Project:
         if not isinstance(key, str):
             raise TypeError(f"Key must be a string (found '{type(key)}')")
 
+        if context is not None and not isinstance(context, str):
+            raise TypeError(
+                f"Context must be a string or None (found '{type(context)}')"
+            )
+
         if not isinstance(report, EstimatorReport | CrossValidationReport):
             raise TypeError(
                 f"Report must be `EstimatorReport` or `CrossValidationReport` "
@@ -364,7 +461,7 @@ class Project:
         else:
             self.ml_task = report.ml_task
 
-        return self.__project.put(key=key, report=report)
+        return self.__project.put(key=key, report=report, context=context)
 
     def get(self, id: str) -> EstimatorReport | CrossValidationReport:
         """

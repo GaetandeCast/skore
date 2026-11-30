@@ -6,7 +6,12 @@ from typing import TYPE_CHECKING, Any
 
 from pandas import DataFrame
 
-from skore._project.types import ExperimentRow, ExperimentStatus
+from skore._project.types import (
+    ExperimentRow,
+    ExperimentStatus,
+    ModellingDecisionsRecord,
+    ProjectTextRecord,
+)
 
 if TYPE_CHECKING:
     from skore import CrossValidationReport, EstimatorReport
@@ -100,10 +105,18 @@ class JournalConflictError(Exception):
     Attributes
     ----------
     current : dict
-        The stored row, including ``id``, ``status``, ``plan``, and ``version``.
+        The stored record. An experiment row includes ``id``, ``status``,
+        ``plan``, and ``version``. A text record includes ``text`` and
+        ``version``. Modelling decisions include ``status``, ``revised_on``,
+        ``values``, and ``version``.
     """
 
-    def __init__(self, message: str, *, current: ExperimentRow) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        current: ExperimentRow | ProjectTextRecord | ModellingDecisionsRecord,
+    ) -> None:
         super().__init__(message)
         self.current = current
 
@@ -116,7 +129,8 @@ class Experiment:
     as well. Each write returns a new handle; the previous one is stale.
 
     ``status`` is one of ``"aside"``, ``"discarded"``, ``"backlog"``,
-    ``"running"``, ``"history"``, and ``"abandoned"``.
+    ``"running"``, ``"history"``, and ``"abandoned"``. ``design_note`` is the
+    plan until the experiment is in ``history``, and the report context after.
     """
 
     def __init__(self, project: Project, row: ExperimentRow) -> None:
@@ -150,6 +164,24 @@ class Experiment:
     def plan(self) -> str | None:
         """How to run this experiment, or ``None`` when it has no plan yet."""
         return self._row["plan"]
+
+    @property
+    def design_note(self) -> str | None:
+        """The design note for this experiment.
+
+        Before the experiment reaches ``history``, this is the plan. An
+        abandoned experiment keeps that plan. Once the experiment is in
+        ``history``, this is the report context stored by :meth:`run` and
+        :meth:`update_design_note`.
+
+        Returns
+        -------
+        note : str or None
+            The plan, the report context, or ``None`` when neither is set.
+        """
+        if self.status == "history":
+            return self._project._report_context(self.id)
+        return self.plan
 
     @property
     def source_id(self) -> str | None:
@@ -259,6 +291,33 @@ class Experiment:
             )
         return self._project._update_experiment({**self._row, "plan": text})
 
+    def update_design_note(self, text: str) -> Experiment:
+        """Replace the report context of a finished experiment.
+
+        The write does not send a version. The last write wins. Only an
+        experiment in ``history`` can be updated.
+
+        Parameters
+        ----------
+        text : str
+            The new design note.
+
+        Returns
+        -------
+        experiment : Experiment
+            This handle. The experiment row is unchanged.
+        """
+        if not isinstance(text, str):
+            raise TypeError(f"text must be a string (found '{type(text)}').")
+        if self.status != "history":
+            raise ValueError(
+                "Cannot update the design note of an experiment in status "
+                f"{self.status!r}. update_design_note() requires an experiment "
+                "in 'history'."
+            )
+        self._project._write_report_context(self.id, text)
+        return self
+
     def start(self) -> Experiment:
         """Move a backlog experiment to ``running``.
 
@@ -331,7 +390,8 @@ class Experiment:
         From the backlog, the row is moved to ``running`` first. A failure of
         evaluation or storage then moves that row back to the backlog. A row
         that was already running stays running when evaluation or storage
-        fails. On success the row moves to ``history``.
+        fails. On success the row moves to ``history`` and the plan is stored
+        as the report context.
 
         Parameters
         ----------
@@ -363,7 +423,7 @@ class Experiment:
             if not isinstance(report, EstimatorReport | CrossValidationReport):
                 raise TypeError("run() stores an estimator or cross-validation report.")
             report._metadata["id"] = current.id
-            current._project.put(current.stem, report)
+            current._project.put(current.stem, report, context=current.plan)
         except Exception:
             if self.status == "backlog":
                 current.release()

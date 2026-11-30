@@ -6,6 +6,7 @@ ExperimentStatus = Literal[
     "aside", "discarded", "backlog", "running", "history", "abandoned"
 ]
 OnSameStatus = Literal["noop", "conflict", "write"]
+ModellingDecisionsStatus = Literal["missing", "draft", "locked"]
 
 
 class ReportMetadata(TypedDict):
@@ -52,3 +53,29 @@ class ExperimentRow(TypedDict):
     version: int
     created_at: str
     updated_at: str
+
+
+class ProjectTextRecord(TypedDict):
+    """One versioned text record, the objective or the context."""
+
+    text: str
+    version: int
+    updated_at: str | None
+
+
+class ModellingDecisionsRecord(TypedDict):
+    """The modelling decisions stored on a project."""
+
+    status: ModellingDecisionsStatus
+    revised_on: str | None
+    values: dict[str, str | None]
+    version: int
+    updated_at: str | None
+
+
+class JournalRecord(TypedDict):
+    """The project-level journal records."""
+
+    objective: ProjectTextRecord
+    context: ProjectTextRecord
+    modelling_decisions: ModellingDecisionsRecord

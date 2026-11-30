@@ -50,6 +50,16 @@ class TestLocalProjectContract:
         assert project.experiments.get(experiment.id).status == "aside"
         assert project.experiments.frame["stem"].tolist() == ["baseline"]
 
+        assert project.objective.version == 0
+        objective = project.objective.update("Predict prices.")
+        assert objective.text == "Predict prices."
+        assert project.objective.version == 1
+        decisions = project.modelling_decisions.update(
+            status="draft", values={"metric": "r2", "horizon": None}
+        )
+        assert decisions.values["horizon"] is None
+        assert project.modelling_decisions.values["metric"] == "r2"
+
         summary = project.summarize()
         assert isinstance(summary, Summary)
         assert len(summary.frame()) == 2
@@ -105,6 +115,14 @@ class TestMlflowProjectContract:
 
         with pytest.raises(NotImplementedError):
             assert project.experiments.frame is not None
+        with pytest.raises(NotImplementedError):
+            assert project.objective.text is not None
+        with pytest.raises(NotImplementedError):
+            assert project.context.text is not None
+        with pytest.raises(NotImplementedError):
+            assert project.modelling_decisions.status is not None
+        with pytest.raises(NotImplementedError):
+            project.put("first", regression_report, context="note")
 
         project.put("first", regression_report)
         project.put("second", second_regression_report)
@@ -188,6 +206,14 @@ class TestHubProjectContract:
 
         with pytest.raises(NotImplementedError):
             assert project.experiments.frame is not None
+        with pytest.raises(NotImplementedError):
+            assert project.objective.text is not None
+        with pytest.raises(NotImplementedError):
+            assert project.context.text is not None
+        with pytest.raises(NotImplementedError):
+            assert project.modelling_decisions.status is not None
+        with pytest.raises(NotImplementedError):
+            project.put("first", regression_report, context="note")
 
         project.put("first", regression_report)
 
